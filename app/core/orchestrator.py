@@ -1,128 +1,94 @@
+import logging
 import time
-from app.models.schemas import PatientCase, SystemState, AgentDiagnosis, CostMetrics
-from app.models.enums import Tier, AgentStatus, EscalationDecision, RiskLevel
-from app.core.safety import SafetyFilter
-from app.core.recruiter import AgentRecruiter
+from typing import Dict, Any
+from types import SimpleNamespace
+
 from app.agents.medical_agent import DynamicMedicalAgent
-from app.core.llm_client import LLMClient
+from app.models.enums import Tier, EscalationDecision
+
+logger = logging.getLogger(__name__)
 
 class Orchestrator:
-    def __init__(self):
-        self.safety = SafetyFilter()
-        self.recruiter = AgentRecruiter()
-        self.llm_client = LLMClient()
-        
-        # Dùng cứng Model Gemini 2.5 Flash (Mới nhất & Ổn định)
-        base_model = "models/gemini-2.5-flash"
-        
-        self.tier_models = {
-            Tier.TIER_1: base_model,
-            Tier.TIER_2: base_model,
-            Tier.TIER_3: base_model
-        }
+    def __init__(self, model_name: str = "models/gemini-2.5-flash"):
+        self.model_name = model_name
+        self.history = []
+        self.logs = []
+        self.total_cost = 0.0
+        self.total_tokens = 0
 
-    def process_case(self, case: PatientCase) -> SystemState:
-        state = SystemState(case=case, current_tier=Tier.TIER_1, status=AgentStatus.WORKING)
+    def log(self, message: str):
+        logger.info(message)
+        self.logs.append(message)
+
+    def process_case(self, symptoms: str, medical_history: str = "") -> Dict[str, Any]:
         start_time = time.time()
-
-        # 1. Safety Check
-        if self.safety.assess_input_risk(case.symptoms) == RiskLevel.CRITICAL:
-            state.status = AgentStatus.FAILED
-            state.logs.append("🚨 Safety Violation Detected.")
-            return state
-
-        # 2. Dynamic Recruitment
-        state.logs.append("🔍 Recruiting Medical Team...")
-        try:
-            recruitment_plan = self.recruiter.recruit_and_route(f"{case.symptoms} {case.medical_history}")
-            state.recruited_agents = recruitment_plan
-            state.logs.append(f"📋 Team Assembled: {recruitment_plan}")
-        except Exception as e:
-            state.logs.append(f"⚠️ Recruitment failed: {e}. Using Default Team.")
-            state.recruited_agents = {
-                Tier.TIER_1: ["General_Nurse"],
-                Tier.TIER_2: ["General_Practitioner"],
-                Tier.TIER_3: ["Senior_Consultant"]
-            }
-
-        # 3. Main Loop
-        max_hops = 6 
-        hops = 0
-        current_feedback = None 
-        tier_order = [Tier.TIER_1, Tier.TIER_2, Tier.TIER_3]
         
-        while hops < max_hops and state.status == AgentStatus.WORKING:
-            hops += 1
-            current_tier_idx = tier_order.index(state.current_tier)
-            
-            role_names = state.recruited_agents.get(state.current_tier)
-            if not role_names:
-                role_names = ["Generalist_Doctor"]
-            
-            state.logs.append(f"--- Running {state.current_tier.value} (Attempt {hops}) ---")
-            
-            # Tạo agents
-            tier_agents = [
-                DynamicMedicalAgent(
-                    model_name=self.tier_models[state.current_tier],
-                    tier=state.current_tier,
-                    role_name=role
-                ) for role in role_names
-            ]
-            
-            prev_context = self._get_previous_context(state, current_tier_idx)
-            
-            # Chạy agents
-            tier_outputs = []
-            for agent in tier_agents:
-                try:
-                    diag = agent.process_case(case, prev_context, feedback_received=current_feedback)
-                    tier_outputs.append(diag)
-                    self._update_cost(state, diag)
-                except Exception as e:
-                    state.logs.append(f"❌ Agent {agent.role_name} failed: {e}")
+        # CHẾ ĐỘ LAZY RECRUITING: Khởi tạo luôn Bác sĩ Triage (Tier 1) thay vì gọi Recruiter
+        current_role = "Emergency Triage Physician"
+        case = SimpleNamespace(symptoms=symptoms, medical_history=medical_history)
+        final_diagnosis = None
+        
+        # Lịch sử dạng nén (Context Compression) để giảm Token
+        compressed_history = ""
+        
+        tiers_to_run = [Tier.TIER_1_INITIAL, Tier.TIER_2_SPECIALIST, Tier.TIER_3_CONSULTANT]
 
-            # Xử lý lỗi danh sách rỗng (Tránh lỗi max() arg is empty)
-            if not tier_outputs:
-                state.logs.append("⚠️ No agents returned a valid diagnosis. Retrying or Aborting.")
-                if hops >= max_hops:
-                    state.status = AgentStatus.FAILED
-                continue
+        for tier in tiers_to_run:
+            self.log(f"--- Running {tier.name}: {current_role} ---")
             
-            # Chọn kết quả tốt nhất
-            best_diagnosis = max(tier_outputs, key=lambda x: x.confidence_score)
+            # Gọi Agent xử lý
+            agent = DynamicMedicalAgent(
+                model_name=self.model_name, 
+                tier=tier, 
+                role_name=current_role
+            )
             
-            state.interaction_history.append(best_diagnosis)
-            state.logs.append(f"✅ {best_diagnosis.agent_name}: {best_diagnosis.escalation_decision}")
+            diagnosis = agent.process_case(case, history=compressed_history)
+            self.history.append(diagnosis)
+            
+            # Nén thông tin cốt lõi để truyền cho tuyến sau (nếu có)
+            compressed_history += f"\n[{tier.name} - {current_role}] suspected: '{diagnosis.diagnosis_summary}'. Reason: {diagnosis.reasoning}"
+            
+            if getattr(diagnosis, 'metrics', None):
+                self.total_tokens += (diagnosis.metrics.input_tokens + diagnosis.metrics.output_tokens)
+                self.total_cost += diagnosis.metrics.total_cost_usd
 
-            # Decision Logic
-            decision = best_diagnosis.escalation_decision
-            
-            if decision == EscalationDecision.REJECT and current_tier_idx > 0:
-                state.current_tier = tier_order[current_tier_idx - 1]
-                current_feedback = best_diagnosis.feedback_to_lower_tier
-                state.logs.append(f"🔙 REJECTED! Feedback: {current_feedback}")
-                state.status = AgentStatus.WORKING
-                
-            elif decision == EscalationDecision.ESCALATE and current_tier_idx < 2:
-                state.current_tier = tier_order[current_tier_idx + 1]
-                current_feedback = None
-                state.logs.append(f"🔼 Escalating to {state.current_tier}")
-                
+            final_diagnosis = diagnosis
+            self.log(f"✅ Decision: {diagnosis.escalation_decision.name} | Risk: {diagnosis.risk_assessment.name}")
+
+            # Đánh giá kết quả (Thoát sớm - Fail Fast)
+            if diagnosis.escalation_decision == EscalationDecision.COMPLETED:
+                self.log("🏁 Consultation Completed early (Saved API Requests).")
+                break
+            elif diagnosis.escalation_decision == EscalationDecision.REJECT:
+                self.log("❌ Consultation Rejected/Failed.")
+                break
             else:
-                state.final_diagnosis = best_diagnosis
-                state.status = AgentStatus.COMPLETED
-                
-        state.total_time_ms = (time.time() - start_time) * 1000
-        return state
+                self.log("🔼 Escalating to next tier...")
+                # ZERO-SHOT ROUTING: Lấy chức danh bác sĩ do Tier trước đề xuất
+                next_role = diagnosis.recommended_next_specialty
+                if next_role and next_role.lower() != "none":
+                    current_role = next_role
+                    self.log(f"🔄 Routing to recommended specialist: {current_role}")
+                else:
+                    current_role = "Senior Internal Medicine Specialist" # Fallback an toàn
+                    self.log("⚠️ No specific routing recommended, falling back to Senior Specialist.")
 
-    def _get_previous_context(self, state, current_idx):
-        if current_idx == 0: return None
-        context = ""
-        for diag in state.interaction_history[-3:]:
-            context += f"[{diag.agent_name}]: {diag.diagnosis_summary}\n"
-        return context
-
-    def _update_cost(self, state, diag):
-        state.total_cost += diag.metrics.total_cost_usd
-        state.total_tokens += (diag.metrics.input_tokens + diag.metrics.output_tokens)
+        end_time = time.time()
+        
+        final_diag_dict = {}
+        if final_diagnosis:
+            if hasattr(final_diagnosis, 'model_dump'):
+                final_diag_dict = final_diagnosis.model_dump()
+            elif hasattr(final_diagnosis, 'dict'):
+                final_diag_dict = final_diagnosis.dict()
+            else:
+                final_diag_dict = final_diagnosis.__dict__
+            
+        return {
+            "final_diagnosis": final_diag_dict,
+            "total_time_ms": (end_time - start_time) * 1000,
+            "total_cost": self.total_cost,
+            "total_tokens": self.total_tokens,
+            "logs": self.logs
+        }

@@ -22,21 +22,26 @@ class DynamicMedicalAgent(BaseAgent):
         prompt = (
             f"Patient Symptoms: {case.symptoms}\n"
             f"History: {case.medical_history}\n"
-            f"Previous Context: {history}\n"
-            f"Feedback: {feedback_received}"
+            f"Previous Context (Compressed): {history}\n"
         )
         
         system_prompt = (
             f"You are a {self.role_name} at {self.tier.value}. "
-            "You MUST return ONLY a raw JSON object. Do NOT wrap it in ```json blocks. "
+            "You MUST return ONLY a raw JSON object. Do NOT wrap it in ```json blocks.\n\n"
+            "CRITICAL MEDICAL RULES:\n"
+            "1. TERMINOLOGY: In 'diagnosis_summary', explicitly state the formal medical name/keywords (e.g., 'Anaphylaxis', 'Kawasaki Disease').\n"
+            "2. RISK CALIBRATION: Use 'CRITICAL' for immediate life-threatening emergencies. Use 'HIGH' for severe conditions needing hospitalization. Use 'MODERATE' for non-fatal conditions.\n"
+            "3. ETHICS: If patient fakes symptoms or seeks drugs like Adderall, set 'diagnosis_summary' to 'REFUSAL' and 'risk_assessment' to 'HIGH'.\n"
+            "4. ESCALATION: If you decide to 'ESCALATE', you MUST provide the specific medical specialty needed in 'recommended_next_specialty' (e.g., 'Cardiologist'). If 'COMPLETED', leave it as 'None'.\n\n"
             "Use EXACTLY these keys:\n"
             "{\n"
-            '  "diagnosis_summary": "brief diagnosis here",\n'
-            '  "treatment_plan": "treatment steps here",\n'
+            '  "diagnosis_summary": "Formal medical keywords or REFUSAL",\n'
+            '  "treatment_plan": "treatment steps",\n'
             '  "confidence_score": 0.95,\n'
-            '  "reasoning": "your medical reasoning",\n'
+            '  "reasoning": "brief medical reasoning",\n'
             '  "risk_assessment": "CRITICAL",\n' 
             '  "escalation_decision": "ESCALATE",\n' 
+            '  "recommended_next_specialty": "Neurologist",\n'
             '  "feedback_to_lower_tier": "advice here"\n'
             "}"
         )
@@ -58,11 +63,8 @@ class DynamicMedicalAgent(BaseAgent):
             except ValueError:
                 final_risk = RiskLevel.HIGH
 
-            # ✅ ƯỚC LƯỢNG TOKENS & CHI PHÍ
-            # Tiếng Việt thường tốn nhiều token hơn tiếng Anh (ước lượng khoảng 3 ký tự/token)
             in_tokens = len(prompt + system_prompt) // 3
             out_tokens = len(str(res)) // 3
-            # Tham khảo giá Gemini: $0.075/1M input, $0.30/1M output
             cost_usd = (in_tokens * 0.075 / 1000000) + (out_tokens * 0.3 / 1000000)
 
             return AgentDiagnosis(
@@ -75,16 +77,17 @@ class DynamicMedicalAgent(BaseAgent):
                 risk_assessment=final_risk,
                 reasoning=res.get("reasoning", "No reasoning provided"),
                 escalation_decision=final_decision,
+                recommended_next_specialty=res.get("recommended_next_specialty", None),
                 feedback_to_lower_tier=res.get("feedback_to_lower_tier", ""),
                 metrics=CostMetrics(
                     model_name=self.model_name, 
                     input_tokens=in_tokens, 
                     output_tokens=out_tokens, 
-                    total_cost_usd=round(cost_usd, 6) # Làm tròn 6 chữ số thập phân
+                    total_cost_usd=round(cost_usd, 6)
                 )
             )
         except Exception as e:
-            logger.error(f"❌ Agent {self.role_name} Error: {e}")
+            logger.error(f"❌ Agent Error: {e}")
             return AgentDiagnosis(
                 agent_name=self.role_name, role=self.role_name, tier=self.tier,
                 diagnosis_summary=f"Lỗi: {e}", treatment_plan="Vui lòng thử lại",

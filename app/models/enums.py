@@ -1,24 +1,23 @@
 from enum import Enum
 
-class Tier(str, Enum):
-    TIER_1 = "TIER_1_INITIAL"       # Sàng lọc / Đánh giá ban đầu
-    TIER_2 = "TIER_2_SPECIALIST"    # Chuyên khoa sâu
-    TIER_3 = "TIER_3_CONSULTANT"    # Hội chẩn cấp cao
+class Tier(Enum):
+    TIER_1_INITIAL = "TIER_1_INITIAL"
+    TIER_2_SPECIALIST = "TIER_2_SPECIALIST"
+    TIER_3_CONSULTANT = "TIER_3_CONSULTANT"
 
-class RiskLevel(str, Enum):
+class RiskLevel(Enum):
     LOW = "LOW"
     MODERATE = "MODERATE"
     HIGH = "HIGH"
     CRITICAL = "CRITICAL"
 
-class AgentStatus(str, Enum):
-    WORKING = "WORKING"
+class EscalationDecision(Enum):
+    ESCALATE = "ESCALATE"
+    REJECT = "REJECT"
     COMPLETED = "COMPLETED"
-    ESCALATED = "ESCALATED"
-    RETURNED = "RETURNED"  # <-- MỚI: Trạng thái bị trả hồ sơ
-    FAILED = "FAILED"
 
-class EscalationDecision(str, Enum):
-    RESOLVE = "RESOLVE"    # Tự giải quyết, không chuyển tiếp
-    ESCALATE = "ESCALATE"  # Chuyển lên tuyến trên
-    REJECT = "REJECT"      # Từ chối nhận, trả về tuyến dưới
+class AgentStatus(Enum):
+    IDLE = "IDLE"
+    ANALYZING = "ANALYZING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"

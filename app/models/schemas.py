@@ -1,52 +1,35 @@
+from pydantic import BaseModel, ConfigDict
 from typing import Optional, List
-from pydantic import BaseModel, Field
-from datetime import datetime
-from app.models.enums import Tier, RiskLevel, AgentStatus, EscalationDecision
+from app.models.enums import Tier, RiskLevel, EscalationDecision
+
+class SystemState(BaseModel):
+    status: str = "active"
+    current_tier: Optional[Tier] = None
+
+class PatientCase(BaseModel):
+    case_id: Optional[str] = None
+    symptoms: str
+    medical_history: Optional[str] = ""
+    timestamp: Optional[str] = None
 
 class CostMetrics(BaseModel):
+    model_config = ConfigDict(protected_namespaces=()) 
+    model_name: str
     input_tokens: int = 0
     output_tokens: int = 0
     total_cost_usd: float = 0.0
-    latency_ms: float = 0.0
-    model_name: str
-    model_config = {'protected_namespaces': ()}
-
-class PatientCase(BaseModel):
-    case_id: str
-    symptoms: str
-    medical_history: Optional[str] = None
-    timestamp: datetime = Field(default_factory=datetime.now)
 
 class AgentDiagnosis(BaseModel):
+    agent_name: str
+    role: str
     tier: Tier
-    agent_name: str  # Ví dụ: "Cardiologist_Agent"
-    role: str        # Ví dụ: "Cardiologist"
     diagnosis_summary: str
     treatment_plan: str
     confidence_score: float
-    risk_assessment: RiskLevel
+    risk_assessment: RiskLevel = RiskLevel.HIGH
     reasoning: str
-    
-    # --- MỚI: Các trường hỗ trợ luồng phức tạp ---
-    escalation_decision: EscalationDecision = EscalationDecision.RESOLVE
-    feedback_to_lower_tier: Optional[str] = None # Feedback khi trả hồ sơ
-    
-    metrics: CostMetrics
-
-class SystemState(BaseModel):
-    case: PatientCase
-    current_tier: Tier
-    status: AgentStatus
-    
-    # Danh sách các agent được tuyển dụng (Dynamic)
-    recruited_agents: dict = {} # {Tier.TIER_1: ["Nurse", "GP"], ...}
-    
-    # Lịch sử hội thoại (List để lưu nhiều vòng lặp Reject/Escalate)
-    interaction_history: List[AgentDiagnosis] = []
-    
-    final_diagnosis: Optional[AgentDiagnosis] = None
-    
-    total_cost: float = 0.0
-    total_tokens: int = 0
-    total_time_ms: float = 0.0
-    logs: List[str] = [] # Lưu log chi tiết quá trình
+    escalation_decision: EscalationDecision = EscalationDecision.ESCALATE 
+    # BIẾN MỚI: Bác sĩ tự đề xuất chuyên gia tiếp theo nếu ca bệnh khó
+    recommended_next_specialty: Optional[str] = None 
+    feedback_to_lower_tier: Optional[str] = None
+    metrics: Optional[CostMetrics] = None
